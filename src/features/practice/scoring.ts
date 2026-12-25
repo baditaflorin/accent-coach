@@ -1,3 +1,4 @@
+import { HOP_SECONDS } from "./audio/formants";
 import type {
   AnalysisResult,
   FormantFrame,
@@ -11,8 +12,10 @@ export function scoreRecording(
   frames: FormantFrame[],
   duration: number,
 ): AnalysisResult {
+  const stretches = findStretches(frames, sentence.stretches);
+  const size = voiceSize(frames);
   const phonemes = sentence.phonemes.map((phoneme) =>
-    scorePhoneme(phoneme, frames, duration),
+    scorePhoneme(resizeTarget(phoneme, size), stretches[phoneme.stretch] ?? []),
   );
   const scored = phonemes.filter((item) => Number.isFinite(item.score));
   const overallScore = Math.round(
@@ -30,24 +33,79 @@ export function scoreRecording(
   };
 }
 
-export function scorePhoneme(
-  phoneme: ReferencePhoneme,
+// Cuts the recording into the voiced stretches the sentence must have, so that
+// pauses, a slow or a fast voice do not move the vowels. Of all ways to cut it,
+// takes the one where the fewest frames are on the wrong side of a cut.
+export function findStretches(
   frames: FormantFrame[],
-  duration: number,
+  count: number,
+): FormantFrame[][] {
+  if (frames.length < count) return [];
+  const at = (frame: FormantFrame) =>
+    Math.round((frame.time - frames[0].time) / HOP_SECONDS);
+  const total = at(frames[frames.length - 1]) + 1;
+  const voiced = new Array<boolean>(total).fill(false);
+  frames.forEach((frame) => (voiced[at(frame)] = true));
+
+  // Even parts have voice, odd parts lie between them.
+  const parts = 2 * count - 1;
+  let cost = Array.from({ length: parts }, (_, p) => (p === 0 ? 0 : Infinity));
+  const stayed: boolean[][] = [];
+  for (let i = 0; i < total; i += 1) {
+    const previous = cost;
+    stayed.push(previous.map((c, p) => p === 0 || c <= previous[p - 1]));
+    cost = previous.map(
+      (c, p) =>
+        (stayed[i][p] ? c : previous[p - 1]) +
+        (voiced[i] === (p % 2 === 0) ? 0 : 1),
+    );
+  }
+  const partOf = new Array<number>(total);
+  for (let i = total - 1, p = parts - 1; i >= 0; i -= 1) {
+    partOf[i] = p;
+    if (!stayed[i][p]) p -= 1;
+  }
+  return Array.from({ length: count }, (_, n) =>
+    frames.filter((frame) => partOf[at(frame)] === 2 * n),
+  );
+}
+
+// The targets are men's averages. In Hillenbrand et al. (1995) the same vowels of
+// women lie about 17 percent higher, because the mouth and throat are shorter.
+// The pitch tells which of the two a voice is nearer to.
+function voiceSize(frames: FormantFrame[]): number {
+  const pitch = median(frames.map((frame) => frame.pitch)) ?? 0;
+  return 1 + 0.17 * Math.min(1, Math.max(0, (pitch - 150) / 40));
+}
+
+function resizeTarget(
+  phoneme: ReferencePhoneme,
+  size: number,
+): ReferencePhoneme {
+  if (!phoneme.target) return phoneme;
+  const { f1, f2, tolerance } = phoneme.target;
+  const target = {
+    f1: Math.round(f1 * size),
+    f2: Math.round(f2 * size),
+    tolerance: Math.round(tolerance * size),
+  };
+  return { ...phoneme, target };
+}
+
+function scorePhoneme(
+  phoneme: ReferencePhoneme,
+  stretch: FormantFrame[],
 ): PhonemeScore {
   if (!phoneme.target) {
     return { phoneme, score: 100, status: "good", feedback: phoneme.cue };
   }
 
-  const start = phoneme.start * duration;
-  const end = phoneme.end * duration;
-  const selected = frames.filter(
-    (frame) => frame.time >= start && frame.time <= end,
+  const usable = stretch.slice(
+    Math.floor(phoneme.start * stretch.length),
+    Math.ceil(phoneme.end * stretch.length),
   );
-  const usable =
-    selected.length > 0 ? selected : nearestFrames(frames, (start + end) / 2);
-  const userF1 = average(usable.map((frame) => frame.f1));
-  const userF2 = average(usable.map((frame) => frame.f2));
+  const userF1 = median(usable.map((frame) => frame.f1));
+  const userF2 = median(usable.map((frame) => frame.f2));
 
   if (!userF1 || !userF2) {
     return {
@@ -80,15 +138,8 @@ export function scorePhoneme(
   };
 }
 
-function nearestFrames(frames: FormantFrame[], time: number): FormantFrame[] {
-  return [...frames]
-    .sort((a, b) => Math.abs(a.time - time) - Math.abs(b.time - time))
-    .slice(0, 3);
-}
-
-function average(values: number[]): number | undefined {
-  if (values.length === 0) return undefined;
-  return values.reduce((sum, value) => sum + value, 0) / values.length;
+function median(values: number[]): number | undefined {
+  return [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 }
 
 function makeFeedback(

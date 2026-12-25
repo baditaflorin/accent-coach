@@ -123,6 +123,13 @@ h2 {
   max-width: 620px;
 }
 
+.note {
+  color: #4f5b55;
+  font-size: 0.9rem;
+  margin: 0.4rem 0 0;
+  max-width: 620px;
+}
+
 .privacy-pill {
   background: #102820;
   border-radius: 999px;

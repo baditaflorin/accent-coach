@@ -67,6 +67,11 @@ export function PracticeApp() {
               Record a target sentence and compare your vowel formants against
               native reference targets.
             </p>
+            <p className="note">
+              A rough guide for adult voices. The targets are averages, raised
+              for a high voice, so native speakers do not all score 100.
+              Children score too low.
+            </p>
           </div>
           <div className="privacy-pill">
             No uploads. No accounts. Browser only.

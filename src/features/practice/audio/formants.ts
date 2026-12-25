@@ -1,8 +1,15 @@
 import type { FormantFrame } from "../types";
 
+// The first formants of a voice lie under 5.5 kHz. At the microphone's own rate
+// 12 coefficients would be spent on the empty band above that, so the sound is
+// brought down to this rate first.
+const ANALYSIS_RATE = 11_000;
 const PRE_EMPHASIS = 0.97;
 const LPC_ORDER = 12;
 const MIN_RMS = 0.012;
+const MIN_PERIODICITY = 0.5;
+
+export const HOP_SECONDS = 0.016;
 
 export async function decodeAudioFile(file: Blob): Promise<AudioBuffer> {
   const context = new AudioContext();
@@ -28,12 +35,16 @@ export function analyzeFormants(
   sampleRate: number,
 ): FormantFrame[] {
   if (!Number.isFinite(sampleRate) || sampleRate <= 0) return [];
+  if (sampleRate > ANALYSIS_RATE) {
+    samples = downsample(samples, sampleRate, ANALYSIS_RATE);
+    sampleRate = ANALYSIS_RATE;
+  }
 
-  const frameSize = Math.max(512, Math.round(sampleRate * 0.032));
+  const frameSize = Math.max(256, Math.round(sampleRate * 0.032));
   // Clamp to at least 1 sample of hop: for very low sample rates
   // Math.round(sampleRate * 0.016) can round down to 0, which would make
   // `offset` never advance and turn the loop below into an infinite loop.
-  const hopSize = Math.max(1, Math.round(sampleRate * 0.016));
+  const hopSize = Math.max(1, Math.round(sampleRate * HOP_SECONDS));
   const frames: FormantFrame[] = [];
 
   for (
@@ -44,6 +55,9 @@ export function analyzeFormants(
     const frame = samples.slice(offset, offset + frameSize);
     const rms = calculateRms(frame);
     if (rms < MIN_RMS) continue;
+    // Only a voice repeats itself. This leaves out "sh", "s" and the breath.
+    const pitch = findPitch(frame, sampleRate);
+    if (!pitch) continue;
 
     const emphasized = preEmphasize(frame);
     applyHamming(emphasized);
@@ -77,6 +91,7 @@ export function analyzeFormants(
         f1: Math.round(f1),
         f2: Math.round(f2),
         rms: Number(rms.toFixed(4)),
+        pitch,
       });
     }
   }
@@ -84,9 +99,62 @@ export function analyzeFormants(
   return smoothFrames(frames);
 }
 
+// Low-pass filter and rate change in one: a windowed sinc around each new sample.
+function downsample(
+  samples: Float32Array,
+  from: number,
+  to: number,
+): Float32Array {
+  const step = from / to;
+  const reach = 16 * step;
+  const cutoff = 0.95 / step;
+  const output = new Float32Array(Math.floor(samples.length / step));
+  for (let i = 0; i < output.length; i += 1) {
+    const center = i * step;
+    const first = Math.max(0, Math.ceil(center - reach));
+    const last = Math.min(samples.length - 1, Math.floor(center + reach));
+    let sum = 0;
+    for (let j = first; j <= last; j += 1) {
+      const x = Math.PI * (j - center);
+      const sinc = x === 0 ? cutoff : Math.sin(cutoff * x) / x;
+      sum += samples[j] * sinc * (0.5 + 0.5 * Math.cos(x / reach));
+    }
+    output[i] = sum;
+  }
+  return output;
+}
+
 export function calculateRms(frame: Float32Array): number {
   const energy = frame.reduce((sum, sample) => sum + sample * sample, 0);
   return Math.sqrt(energy / frame.length);
+}
+
+// The pitch in Hz, or 0 when the frame does not repeat itself.
+function findPitch(frame: Float32Array, sampleRate: number): number {
+  const shortest = Math.max(1, Math.floor(sampleRate / 400));
+  const longest = Math.min(
+    Math.ceil(sampleRate / 70),
+    Math.floor(frame.length / 2),
+  );
+  const likeness: number[] = [];
+  for (let lag = shortest; lag <= longest; lag += 1) {
+    let product = 0;
+    let first = 1e-9;
+    let second = 1e-9;
+    for (let i = lag; i < frame.length; i += 1) {
+      product += frame[i] * frame[i - lag];
+      first += frame[i] * frame[i];
+      second += frame[i - lag] * frame[i - lag];
+    }
+    likeness.push(product / Math.sqrt(first * second));
+  }
+  const best = Math.max(...likeness);
+  if (!(best >= MIN_PERIODICITY)) return 0;
+  // Two periods are as alike as one: take the first peak that is nearly as high.
+  const lag = likeness.findIndex(
+    (value, i) => value >= 0.85 * best && value >= (likeness[i + 1] ?? 0),
+  );
+  return Math.round(sampleRate / (shortest + lag));
 }
 
 function preEmphasize(frame: Float32Array): Float32Array {
@@ -136,10 +204,13 @@ type Complex = { re: number; im: number };
 
 function durandKerner(coefficients: number[]): Complex[] {
   const degree = coefficients.length - 1;
-  let roots = Array.from({ length: degree }, (_, i) => ({
-    re: 0.4 * Math.cos((2 * Math.PI * i) / degree),
-    im: 0.4 * Math.sin((2 * Math.PI * i) / degree),
-  }));
+  // The powers of 0.4 + 0.9i. Points in mirror pairs about the real axis would
+  // stay mirror pairs for ever, and two real roots could never be found.
+  let roots: Complex[] = [];
+  for (let i = 0, z = { re: 1, im: 0 }; i < degree; i += 1) {
+    roots.push(z);
+    z = multiply(z, { re: 0.4, im: 0.9 });
+  }
 
   for (let iteration = 0; iteration < 60; iteration += 1) {
     roots = roots.map((root, index) => {

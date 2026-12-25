@@ -11,7 +11,10 @@ const PADDING = 42;
 
 export function FormantChart({ result, sentence }: Props) {
   const frames = result?.frames ?? [];
-  const vowels = sentence.phonemes.filter((phoneme) => phoneme.target);
+  // After a recording: the targets it was compared with, fitted to the voice.
+  const phonemes =
+    result?.phonemes.map((item) => item.phoneme) ?? sentence.phonemes;
+  const vowels = phonemes.filter((phoneme) => phoneme.target);
   const x = (f2: number) =>
     WIDTH - PADDING - ((f2 - 500) / 2500) * (WIDTH - PADDING * 2);
   const y = (f1: number) =>

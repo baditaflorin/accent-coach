@@ -23,8 +23,14 @@ make build
 - Worker-backed LPC formant extraction.
 - F1/F2 chart with native target markers.
 - Phoneme-level scoring and drill cues.
+- The sentence is cut at its voiceless sounds ("sh", "p", "s"), so pauses and pace do not move the vowels.
+- Targets are raised by 17 percent for a high voice.
 - Recent local sessions stored in IndexedDB.
 - GitHub Pages build in `docs/`.
+
+## What the score means
+
+The score says how near your vowel is to an average, nothing more. The two English targets are the averages of 45 American men in Hillenbrand, Getty, Clark and Wheeler (1995); the Spanish and Italian ones are typical values. With the F1 and F2 that the study measured in its 139 speakers, 83 of the 93 adults would get at least 62 points for both vowels of "ship" and "sheep"; children would score too low. The measurement itself was tested with computed vowels: F1 is usually within 5 percent, at some pitches up to 12 percent off, F2 within 5 percent. It has not been tested with a panel of real voices.
 
 ## Architecture
 
